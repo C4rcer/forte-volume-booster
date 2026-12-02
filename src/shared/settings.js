@@ -25,9 +25,10 @@ export const EQ_PRESETS = {
 // YouTube and Twitch. Up to 0.1.3 Forte stayed off on these unless the user
 // opted in, to keep out of the way of add-ons made for them (YouTube/Twitch
 // Enhancer, Enhancer for YouTube, ...). That cost every new user their first
-// try, and it was never needed: a player can be routed through Web Audio only
-// once, so whichever add-on gets there first keeps it and the other one does
-// nothing. The content script already leaves such a player alone and says so.
+// try, and it is not needed: the content script leaves a player alone that
+// something else has already routed, and says so. It has to check for that
+// itself, because Firefox lets a second add-on route the same player and then
+// plays the sound twice (rule 3 at the top of content/forte.js).
 // What is left here: the site's name for the popup, and the hosts that the
 // one-time 0.1.x migration looks at (see legacyQuietHosts).
 export const CLASH_SITES = { "youtube.com": "YouTube", "twitch.tv": "Twitch" };
