@@ -36,7 +36,19 @@
       shadow: { tag: "audio", src: tone(440, 0.1, "&s=shadow"), shadow: true },
       claimed: { tag: "audio", src: tone(440, 0.1, "&s=claimed"), attrs: { "data-test-claimed": "" } },
       yte: { tag: "video", src: tone(440, 0.1, "&s=yte") },
+      // "Try to unlock": media on the other origin that would be shared if the page asked (it does not),
+      // a same-origin address that redirects to such media, and a host that agrees to a plain fetch
+      // but not to the player's own request.
+      sharable: { tag: "video", src: X + tone(440, 0.1, "&cors=1&s=sharable") },
+      redirok: { tag: "video", src: "/redirect?to=" + encodeURIComponent(X + tone(440, 0.1, "&cors=1&r=2")) },
+      flaky: { tag: "video", src: X + tone(440, 0.1, "&cors=norange&s=flaky") },
+      // Bursts of sound with silence between them, 40 s: for Tempo's skip silence next to Forte.
+      pattern: { tag: "video", src: "/pattern.wav" },
     };
+    window.X = X;
+    window.tone = tone;
+    // What the page itself gets to see of each player (a reload shows as emptied + loadstart).
+    window.seen = {};
     const els = {};
     window.el = (id) => els[id] || document.getElementById(id);
 
@@ -82,6 +94,9 @@
       for (const [k, v] of Object.entries(s.attrs || {})) m.setAttribute(k, v);
       m.src = s.src;
       els[id] = m;
+      window.seen[id] = [];
+      for (const t of ["emptied", "loadstart", "error", "abort"]) m.addEventListener(t, () => window.seen[id].push(t));
+      m.onerror = () => window.seen[id].push("onerror");
       if (s.shadow) {
         // A closed shadow root, like many web-component players.
         const host = document.createElement("div");
@@ -105,7 +120,8 @@
     window.info = (id) => {
       const m = window.el(id);
       return { paused: m.paused, muted: m.muted, volume: m.volume, t: m.currentTime, rate: m.playbackRate,
-        ready: m.readyState, error: m.error && m.error.code, wired: m.getAttribute("data-forte-wired") };
+        ready: m.readyState, error: m.error && m.error.code, wired: m.getAttribute("data-forte-wired"),
+        cross: m.getAttribute("crossorigin"), captured: m.mozAudioCaptured === true };
     };
 
     // The page's own Web Audio, used as a control: what happens if *anyone*

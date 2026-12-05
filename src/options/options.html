@@ -33,6 +33,19 @@
     </section>
 
     <section class="card">
+      <h2>My equalizer presets</h2>
+      <div id="myPresets" class="sites"></div>
+    </section>
+
+    <section class="card" id="shortcutsCard" hidden>
+      <h2>Keyboard shortcuts</h2>
+      <p class="muted">They change the volume of the tab in front, like the buttons in the popup, and it is remembered the same way.</p>
+      <div id="shortcuts" class="sites"></div>
+      <p class="muted">To change a key, open Firefox's Add-ons and themes page (Ctrl+Shift+A, or Cmd+Shift+A on a Mac), click the gear at the top and choose "Manage Extension Shortcuts".</p>
+      <label class="row"><span>Show the new volume on the page<small>A small note at the top of the page for a moment, so you can see what a shortcut did.</small></span><input id="toast" type="checkbox"></label>
+    </section>
+
+    <section class="card">
       <h2>YouTube and Twitch</h2>
       <p class="muted" id="clashNote">Forte works on YouTube and Twitch like on any other site. A video can only be boosted by one add-on at a time: if another add-on is already boosting it (YouTube/Twitch Enhancer's own volume boost, for example), that add-on keeps the video and Forte's popup tells you so. To keep Forte off a site, use the switch in its popup there, or the "Forte is off on" list below.</p>
     </section>
@@ -48,6 +61,7 @@
     <section class="card">
       <h2>Players Forte leaves alone</h2>
       <p id="aloneText" class="muted">Firefox gives add-ons a page's sound only when the audio comes from the same site, or from a server that allows it. For anything else, boosting would turn the player silent, so Forte checks first and leaves such players playing normally. The popup tells you when that happens. Forte also leaves alone players that another add-on or the site itself already processes, and it changes nothing at all until you raise the volume or pick an EQ preset.</p>
+      <p id="unlockText" class="muted">For a player whose sound comes from another site, the popup offers "Try to unlock". Forte then asks that site whether it shares the sound. Many do, and the page simply never asked. If it agrees, the player loads again at the same place and can be boosted like any other. If it refuses, the player is left exactly as it was.</p>
     </section>
 
     <section class="card support">
@@ -66,7 +80,7 @@
       <a class="more-all" data-more-all>See them all on Firefox Add-ons</a>
     </section>
   </div>
-  <div id="toast" class="toast" hidden>Saved</div>
+  <div id="saved" class="toast" hidden>Saved</div>
   <script type="module" src="options.js"></script>
 </body>
 </html>

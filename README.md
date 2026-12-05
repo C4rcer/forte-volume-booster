@@ -17,7 +17,16 @@ around not doing that.
   exactly 3x below the threshold. Can be turned off in settings
 - 10-band EQ (32 Hz to 16 kHz, +/-12 dB) with 12 presets (Voice, Bass/Treble
   boost and reduce, Loudness, Laptop speakers, Rock, Pop, Electronic, Classical,
-  Acoustic) or a custom curve
+  Acoustic) or a custom curve, and up to 20 curves of your own saved under a name
+  (Save next to the preset list; they show under "My presets" on every site and
+  are listed in the settings)
+- Keyboard shortcuts for the tab in front: Alt+Shift+Up louder, Alt+Shift+Down
+  quieter (10% steps), Alt+Shift+0 back to 100% and, pressed again, to the
+  volume before. Firefox's own shortcuts (the `commands` API), so they are
+  changed in "Manage Extension Shortcuts" and need no key handling in pages. A
+  short note on the page says the new volume (can be switched off). Desktop
+  only: Firefox for Android has no `commands`
+- "Try to unlock" for a player whose sound comes from another site (see below)
 - "Even out loud and quiet parts" leveller (night mode), mono, left/right balance
 - Remembers volume + EQ per site (default), one setting everywhere, or nothing
 - One-click off per site, global pause, toolbar badge with the boost (amber "!"
@@ -65,6 +74,28 @@ So `src/content/forte.js` follows these rules:
 7. A routed player that later switches to a blocked source can't be handed back;
    the popup notices the silence and suggests a reload.
 
+## Try to unlock
+
+A player whose media comes from another site reaches Web Audio as silence unless
+that site allows it (CORS) *and* the player asked with a `crossorigin` attribute.
+Many media hosts allow it and the page simply never asked. The popup offers
+"Try to unlock" for such players:
+
+1. Forte fetches the same address the way the player would with
+   `crossorigin="anonymous"` (the page's own `content.fetch`, no cookies, stopped
+   at the headers). If the other site does not allow it, the player is not
+   touched at all, and the popup says the site refused.
+2. Only then it sets `crossorigin="anonymous"` and loads the media again, at the
+   same position, speed and play state. The player is then boosted like any other.
+3. If that load fails all the same (a host that answers a plain fetch but not
+   the player's ranged request), or a later source on the same player comes from
+   a site that refuses, Forte takes the attribute off again and loads the plain
+   way. The page is not shown the failed attempt as an `error` event.
+
+It is always the user's click, never automatic, and nothing is remembered: a
+new page needs a new click. A routed player that moves on to a source that is
+not shared is silent through the graph, as before (reported as "lost").
+
 ## Living with other add-ons
 
 - **Anything that has already routed a player** (another volume add-on, or a
@@ -98,7 +129,11 @@ So `src/content/forte.js` follows these rules:
   gain is unaffected. One quirk measured in an exploration run: a routed player
   keeps its pitch at 2x even with Tempo's "keep voices at normal pitch" turned
   off (Firefox time-stretches captured audio). Tempo's default is pitch-preserving,
-  so only users who turned that option off would notice.
+  so only users who turned that option off would notice. Tempo's skip silence
+  (0.1.7) listens through a capture stream of its own: it does not take the
+  player (`mozAudioCaptured` stays false), Forte routes and boosts a player
+  Tempo is listening to, and Tempo still hears and skips the silences of a
+  player Forte has routed (session C).
 - Any other add-on or site script that routes the same element: in Firefox both
   get the sound. Forte cannot see graphs made by other add-ons; the per-site
   off switch is the escape hatch.
@@ -133,8 +168,8 @@ tools/release.py           build / lint / submit / status / contrib / screenshot
 ```powershell
 python tools/release.py lint                 # build + web-ext lint the zip (expect 0/0/0)
 python -m pip install selenium pillow        # once, ideally in a venv, for the tests
-python tests/e2e_firefox.py                  # 111 checks in headless Firefox, 5 sessions
-python tests/e2e_firefox.py --only=A         # just one session (A, B, C, D, E)
+python tests/e2e_firefox.py                  # 174 checks in headless Firefox, 6 sessions
+python tests/e2e_firefox.py --only=A         # just one session (A, B, C, D, E, F)
 python tests/screenshots.py                  # regenerate store screenshots
 ```
 

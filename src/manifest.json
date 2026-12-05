@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Forte: Volume Booster & Equalizer",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Boost any site's volume up to 600% without distortion, shape it with a 10-band equalizer and remember it per site. Free, no ads, no tracking.",
   "browser_specific_settings": {
     "gecko": {
@@ -31,6 +31,20 @@
     "default_popup": "popup/popup.html",
     "default_title": "Forte: volume and equalizer",
     "default_icon": { "48": "icons/icon.svg", "96": "icons/icon.svg" }
+  },
+  "commands": {
+    "volume-up": {
+      "suggested_key": { "default": "Alt+Shift+Up" },
+      "description": "Louder, in 10% steps"
+    },
+    "volume-down": {
+      "suggested_key": { "default": "Alt+Shift+Down" },
+      "description": "Quieter, in 10% steps"
+    },
+    "volume-reset": {
+      "suggested_key": { "default": "Alt+Shift+0" },
+      "description": "Back to 100% (press again for the volume before)"
+    }
   },
   "options_ui": { "page": "options/options.html", "open_in_tab": true },
   "icons": { "48": "icons/icon.svg", "96": "icons/icon.svg" }

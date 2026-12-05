@@ -10,6 +10,11 @@ Run from the add-on folder (the one holding src/ and store-assets/):
                                          listing on first run, adds a version after.
   python tools/release.py status         show listing + latest version review state
   python tools/release.py contrib        push contributions_url (Ko-fi) to the listing
+  python tools/release.py listing [--dry-run]
+                                         push name, summary and description in every
+                                         language, in one request: store-assets/listing.json
+                                         is en-US, store-assets/translations/<locale>.json
+                                         (the same three keys) is that language
   python tools/release.py icon           upload store-assets/icon-128.png as the listing icon
                                          (AMO never uses an SVG manifest icon; without
                                          this the listing shows a grey puzzle piece)
@@ -26,6 +31,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -299,6 +305,65 @@ def contrib():
     print("contributions_url set:", (res.get("contributions_url") or {}).get("url"))
 
 
+TRANSLATIONS = ASSETS / "translations"
+TEXT_FIELDS = ("name", "summary", "description")
+NAME_MAX, SUMMARY_MAX = 50, 250   # AMO's limits
+
+
+def listing_texts():
+    """{field: {locale: text}}: listing.json is en-US, translations/<locale>.json is that locale."""
+    meta = listing()
+    texts = {f: {"en-US": meta[f]} for f in TEXT_FIELDS}
+    for p in (sorted(TRANSLATIONS.glob("*.json")) if TRANSLATIONS.is_dir() else []):
+        t = json.loads(p.read_text(encoding="utf-8"))
+        for f in TEXT_FIELDS:
+            if not isinstance(t.get(f), str) or not t[f].strip():
+                die(f"translations/{p.name}: no {f}")
+            texts[f][p.stem] = t[f]
+    for field, most in (("name", NAME_MAX), ("summary", SUMMARY_MAX)):
+        for loc, text in texts[field].items():
+            if len(text) > most:
+                die(f"{loc}: the {field} has {len(text)} characters, AMO takes {most}")
+    return texts
+
+
+def say(line):
+    """Print a line that may be in any language, on a console that may not be able to show it."""
+    enc = sys.stdout.encoding or "ascii"
+    print(line.encode(enc, "replace").decode(enc))
+
+
+def _plain(text):
+    """Words only. AMO answers with the description rendered: **Heading** comes back as
+    <strong>Heading</strong> and addresses as links, so tags and stars are left out."""
+    text = html.unescape(re.sub(r"<[^>]+>", "", text or "")).replace("**", "")
+    return " ".join(text.split())
+
+
+def push_listing(dry):
+    texts = listing_texts()
+    locales = sorted(texts["name"])
+    for loc in locales:
+        say(f"  {loc:<6} name {len(texts['name'][loc]):>2}  summary {len(texts['summary'][loc]):>3}"
+            f"  description {len(texts['description'][loc]):>5}  {texts['name'][loc]}")
+    if dry:
+        print(f"dry run: nothing sent ({len(locales)} languages)")
+        return
+    st, res = call("PATCH", f"/addons/addon/{guid()}/", data=texts)
+    if st != 200:
+        die(f"PATCH failed ({st}): {res}")
+    # Read back what AMO kept. It answers 200 and may still have changed a text.
+    st, a = call("GET", f"/addons/addon/{guid()}/")
+    if st != 200:
+        die(f"sent, but reading the listing back failed ({st})")
+    same = lambda x, y: _plain(x) == _plain(y)  # noqa: E731
+    bad = [f"{loc} {f}" for f in TEXT_FIELDS for loc in locales
+           if not same((a.get(f) or {}).get(loc) if isinstance(a.get(f), dict) else a.get(f), texts[f][loc])]
+    if bad:
+        die("sent, but AMO shows something else for: " + ", ".join(bad))
+    print(f"listing text set and read back in {len(locales)} languages: {', '.join(locales)}")
+
+
 ICON = ASSETS / "icon-128.png"
 
 
@@ -360,13 +425,14 @@ def screenshots():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["build", "lint", "submit", "status", "contrib", "icon", "screenshots"])
+    ap.add_argument("cmd", choices=["build", "lint", "submit", "status", "contrib", "listing", "icon", "screenshots"])
     ap.add_argument("--notes", default="", help="release notes for submit")
+    ap.add_argument("--dry-run", action="store_true", help="listing: show what would be sent, send nothing")
     a = ap.parse_args()
     if not (SRC / "manifest.json").exists():
         die("run this from the add-on folder (src/manifest.json not found)")
     {"build": build, "lint": lint, "status": status, "contrib": contrib, "icon": icon,
-     "screenshots": screenshots, "submit": lambda: submit(a.notes)}[a.cmd]()
+     "screenshots": screenshots, "submit": lambda: submit(a.notes), "listing": lambda: push_listing(a.dry_run)}[a.cmd]()
 
 
 if __name__ == "__main__":

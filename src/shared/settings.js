@@ -54,8 +54,13 @@ export const DEFAULTS = {
   defaultPreset: "flat",
   limiter: true,
   showBadge: true,
+  toast: true, // say the new volume on the page when a keyboard shortcut changes it
   blockedSites: [],
+  myPresets: [], // equalizer curves the user saved: [{ name, gains }]
 };
+
+export const MY_PRESETS_MAX = 20;
+export const PRESET_NAME_MAX = 24;
 
 // Pages where Firefox never lets extensions run.
 export const RESTRICTED_HOSTS = new Set([
@@ -79,6 +84,36 @@ function clampBand(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return 0;
   return Math.min(BAND_LIMIT, Math.max(-BAND_LIMIT, Math.round(n * 10) / 10));
+}
+
+/** The user's saved equalizer presets, made safe: names trimmed and unique, ten gains each in range. */
+export function cleanPresets(list) {
+  const out = [];
+  const seen = new Set();
+  for (const p of Array.isArray(list) ? list : []) {
+    if (!p || typeof p.name !== "string" || !Array.isArray(p.gains) || p.gains.length !== BANDS.length) continue;
+    const name = p.name.replace(/\s+/g, " ").trim().slice(0, PRESET_NAME_MAX);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({ name, gains: p.gains.map(clampBand) });
+    if (out.length >= MY_PRESETS_MAX) break;
+  }
+  return out;
+}
+
+/** Index of the saved preset with exactly these band gains, or -1. */
+export function presetIndex(presets, bands) {
+  return (presets || []).findIndex((p) => p.gains.length === bands.length && p.gains.every((g, i) => g === bands[i]));
+}
+
+/**
+ * The next volume for "louder" (dir 1) or "quieter" (dir -1): the next whole
+ * 10 % that way. Shared by the popup's buttons and the keyboard shortcuts.
+ */
+export function stepGain(gain, dir) {
+  const pct = Math.round(clampGain(gain) * 100);
+  const next = dir > 0 ? Math.floor(pct / 10) * 10 + 10 : Math.ceil(pct / 10) * 10 - 10;
+  return clampGain(Math.min(MAX_GAIN * 100, Math.max(0, next)) / 100);
 }
 
 /** Normalise a stored/received audio config (unknown keys dropped). */
@@ -143,6 +178,8 @@ export function mergeSettings(stored) {
   if (!["site", "global", "off"].includes(s.remember)) s.remember = "site";
   s.defaultGain = clampGain(s.defaultGain);
   if (!EQ_PRESETS[s.defaultPreset]) s.defaultPreset = "flat";
+  s.toast = s.toast !== false;
+  s.myPresets = cleanPresets(s.myPresets);
   return s;
 }
 

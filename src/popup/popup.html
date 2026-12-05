@@ -33,8 +33,18 @@
       <div class="eq">
         <div class="eq-head">
           <span class="eq-title">Equalizer</span>
-          <select id="preset" aria-label="Equalizer preset"></select>
+          <span class="eq-pick">
+            <button id="presetSave" class="link-btn" type="button" hidden title="Keep these sliders as a preset of your own">Save</button>
+            <button id="presetDelete" class="link-btn" type="button" hidden title="Delete this preset of yours">Delete</button>
+            <select id="preset" aria-label="Equalizer preset"></select>
+          </span>
         </div>
+        <form id="presetForm" class="preset-form" hidden>
+          <input id="presetName" type="text" maxlength="24" placeholder="Name for this preset" aria-label="Name for this preset" autocomplete="off">
+          <button class="primary small" type="submit">Save</button>
+          <button id="presetCancel" class="link-btn" type="button">Cancel</button>
+        </form>
+        <p id="presetMsg" class="preset-msg" hidden></p>
         <div id="bands" class="bands"></div>
         <div class="eq-opts">
           <label class="check"><input id="compressor" type="checkbox"> <span>Even out loud and quiet parts</span></label>

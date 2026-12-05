@@ -23,6 +23,8 @@ textarea { width: 100%; resize: vertical; }
 .site .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .site .vol { font-weight: 650; font-variant-numeric: tabular-nums; min-width: 48px; text-align: right; }
 .site .eqname { color: var(--muted); min-width: 120px; }
+.site .gains { font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.site .key { min-width: 130px; white-space: nowrap; }
 .muted { color: var(--muted); line-height: 1.55; }
 .support p { line-height: 1.55; }
 .toast {

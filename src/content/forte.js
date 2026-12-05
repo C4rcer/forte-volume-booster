@@ -101,7 +101,12 @@
   function attach(el) {
     if (!active || state.has(el)) return;
     const ctl = new AbortController();
-    const st = { ctl, status: "idle", why: "", src: null, meter: null, probe: null, zeroMs: 0, lastT: -1, yteObs: null };
+    const st = {
+      ctl, status: "idle", why: "", src: null, meter: null, probe: null, zeroMs: 0, lastT: -1, yteObs: null,
+      // "Try to unlock": unlock = an attempt is running, unlocked = Forte set crossorigin on it,
+      // relock = Forte is taking that back, refused = its site said no for this source.
+      unlock: null, unlocked: false, relock: false, refused: false, loadFailed: null,
+    };
     state.set(el, st);
     media.add(el);
     const on = (t, fn) => el.addEventListener(t, fn, { signal: ctl.signal });
@@ -129,9 +134,11 @@
   }
 
   function onNewSource(el, st) {
+    if (st.unlock || st.relock) return; // Forte's own reload of the same media
     stopProbe(st);
     st.zeroMs = 0;
     st.probeFails = 0;
+    st.refused = false;
     if (st.src) {
       // Already routed: we can't hand it back. If the new source is one Firefox
       // will feed us as silence, say so (the popup suggests a reload).
@@ -173,7 +180,7 @@
   // events, setting changes and every tick while something is pending.
   function consider(el) {
     const st = state.get(el);
-    if (!st || st.src) return;
+    if (!st || st.src || st.unlock || st.relock) return;
     if (!wantsProcessing()) {
       stopProbe(st);
       if (["probing", "waiting", "gesture"].includes(st.status)) setStatus(st, "idle");
@@ -185,8 +192,9 @@
     if (mark && mark !== INSTANCE) return setStatus(st, "stale"); // routed by a previous Forte (reload)
     if (el.mozAudioCaptured === true) return setStatus(st, "claimed", "captured"); // see rule 3
     const verdict = corsVerdict(el);
-    if (verdict === "tainted") return setStatus(st, "cors", "url");
-    if (st.status === "cors" && st.why === "probe") return; // re-probed only on a new source or user change
+    if (verdict === "tainted") return setStatus(st, "cors", st.refused ? "refused" : "url");
+    // re-probed only on a new source or user change; asked and refused: only on a new source
+    if (st.status === "cors" && (st.why === "probe" || st.why === "refused")) return;
     if (el.readyState >= 1 && el.mozHasAudio === false) return setStatus(st, "noaudio");
     if (el.paused || el.readyState < 2 || el.muted || el.volume === 0) {
       // Nothing to hear yet (paused, loading, or a muted autoplay preview):
@@ -346,6 +354,227 @@
     });
     st.yteObs.observe(el, { attributes: true, attributeFilter: [YTE_ATTR] });
     startTicking();
+  }
+
+  // ------------------------------------------------------------ unlock
+  //
+  // A player whose sound comes from another site reaches Web Audio as silence
+  // unless that site allows it (CORS) and the player asked for it with a
+  // crossorigin attribute. Plenty of media hosts allow it, but the page never
+  // asked, so Forte leaves such a player alone (rule 2). "Try to unlock" in
+  // the popup asks on the page's behalf:
+  //   1. Fetch the same address the way the player would with
+  //      crossorigin="anonymous" (the page's own fetch, no cookies) and stop
+  //      at the headers. If the other site does not allow it, the player is
+  //      not touched at all.
+  //   2. Only then set crossorigin="anonymous" and load the media again, at
+  //      the same position, speed and play state.
+  //   3. If that load fails all the same, or a later source on the same player
+  //      does (the attribute stays, and the next file may come from a site
+  //      that refuses), take the attribute off again and load the plain way:
+  //      a player must never stop working because of Forte. The page is not
+  //      shown the failed attempt.
+  const UNLOCK_CHECK_MS = 8000;
+  const UNLOCK_LOAD_MS = 10000;
+
+  const canUnlock = (st) =>
+    !st.unlock && !st.relock && ((st.status === "cors" && st.why !== "refused") || (st.status === "lost" && st.why === "cors"));
+
+  async function sharedByItsSite(url) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), UNLOCK_CHECK_MS);
+    const opts = { mode: "cors", credentials: "same-origin", cache: "no-store", signal: ctl.signal };
+    try {
+      let res;
+      try {
+        // content.fetch is the page's own fetch (Firefox): the same origin and
+        // the same rules as the player's request.
+        res = await (typeof content !== "undefined" && content && content.fetch ? content.fetch(url, opts) : fetch(url, opts));
+      } catch (e) {
+        if (ctl.signal.aborted || !(e instanceof TypeError) || typeof content === "undefined") throw e;
+        res = await fetch(url, opts); // the page's fetch would not take our arguments
+      }
+      return !!res.ok;
+    } catch {
+      return false; // refused (CORS), unreachable, or too slow
+    } finally {
+      clearTimeout(timer);
+      ctl.abort(); // the headers were all we wanted
+    }
+  }
+
+  // Load the element's media again after `change`. Resolves true once it has
+  // loaded, false on an error or after UNLOCK_LOAD_MS.
+  function reloadWith(el, st, change) {
+    return new Promise((resolve) => {
+      const ac = new AbortController();
+      const done = (ok) => {
+        clearTimeout(timer);
+        ac.abort();
+        st.loadFailed = null;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), UNLOCK_LOAD_MS);
+      el.addEventListener("loadedmetadata", () => done(true), { signal: ac.signal });
+      // Called by the window-level "error" listener, which sees a failed load first.
+      st.loadFailed = () => setTimeout(() => {
+        if (el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) done(false);
+      }, 0);
+      try {
+        change();
+        el.load();
+      } catch {
+        done(false);
+      }
+    });
+  }
+
+  async function unlock(el, st) {
+    const url = el.currentSrc || el.src;
+    const was = { status: st.status, why: st.why };
+    st.unlock = was;
+    stopProbe(st);
+    setStatus(st, "unlocking");
+    const finish = (status, why) => {
+      st.unlock = null;
+      setStatus(st, status, why);
+    };
+    if (!url || !(await sharedByItsSite(url))) {
+      st.refused = true;
+      return finish(was.status, "refused");
+    }
+    if (!state.has(el)) return finish(was.status, was.why);
+    if ((el.currentSrc || el.src) !== url) {
+      // The player moved on to something else while we asked.
+      finish(st.src ? was.status : "idle", st.src ? was.why : "");
+      return st.src ? undefined : consider(el);
+    }
+    const keep = {
+      t: el.currentTime, paused: el.paused, rate: el.playbackRate, defRate: el.defaultPlaybackRate,
+      cross: el.getAttribute("crossorigin"),
+    };
+    const resume = () => {
+      try {
+        el.defaultPlaybackRate = keep.defRate;
+        el.playbackRate = keep.rate;
+        if (keep.t > 0 && Number.isFinite(keep.t)) el.currentTime = keep.t;
+      } catch { /* not seekable: it starts over */ }
+      if (!keep.paused) el.play().catch(() => {});
+    };
+    if (await reloadWith(el, st, () => { el.crossOrigin = "anonymous"; })) {
+      resume();
+      st.unlocked = true;
+      st.zeroMs = 0;
+      if (st.src) {
+        finish("routed");
+        startTicking();
+      } else {
+        finish("idle");
+        consider(el);
+      }
+      return;
+    }
+    // The load failed all the same: put the player back as it was.
+    await reloadWith(el, st, () => {
+      if (keep.cross === null) el.removeAttribute("crossorigin");
+      else el.setAttribute("crossorigin", keep.cross);
+    });
+    resume();
+    st.refused = true;
+    finish(was.status, "refused");
+  }
+
+  // Every player in this frame that can be tried. Returns how many.
+  function unlockAll() {
+    let n = 0;
+    for (const el of media) {
+      const st = state.get(el);
+      if (!canUnlock(st)) continue;
+      n++;
+      unlock(el, st).catch(() => {
+        st.unlock = null;
+        setStatus(st, "cors", "refused");
+      });
+    }
+    return n;
+  }
+
+  // A later source on a player Forte unlocked failed to load: step back to a
+  // plain load (see 3. above). Through a routed graph a refusing site's sound
+  // is silent, which the popup reports as "lost" like any such switch.
+  function relock(el, st) {
+    if (!st.unlocked || st.unlock || st.relock || el.getAttribute("crossorigin") !== "anonymous") return;
+    st.unlocked = false;
+    st.relock = true;
+    const wanted = !el.paused || el.autoplay;
+    reloadWith(el, st, () => el.removeAttribute("crossorigin")).then(() => {
+      st.relock = false;
+      if (wanted) el.play().catch(() => {});
+      onNewSource(el, st);
+    });
+  }
+
+  // Media "error" events do not bubble, but they pass the capture phase, and
+  // this listener was added before any of the page's.
+  window.addEventListener("error", (e) => {
+    const t = e.target;
+    let el = null;
+    if (t instanceof HTMLMediaElement) el = t;
+    else if (t instanceof HTMLSourceElement && t.parentNode instanceof HTMLMediaElement) el = t.parentNode;
+    const st = el && state.get(el);
+    if (!st) return;
+    const ours = !!st.unlock || (st.unlocked && !st.relock && el.getAttribute("crossorigin") === "anonymous");
+    if (st.loadFailed) st.loadFailed();
+    if (!ours) return;
+    // A load that failed only because Forte asked for sharing: the page is
+    // not told, the plain load that follows speaks for the player.
+    e.stopImmediatePropagation();
+    if (!st.unlock) {
+      setTimeout(() => {
+        if (el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) relock(el, st);
+      }, 0);
+    }
+  }, true);
+
+  // ------------------------------------------------------------ on-page note
+
+  // A keyboard shortcut changed the volume: say the new value on the page for
+  // a moment (the toolbar button may not even be on the toolbar). Top frame only.
+  let noteHost = null;
+  let noteBox = null;
+  let noteTimer = null;
+  function showNote(text) {
+    if (window.top !== window || !settings || settings.toast === false || !text) return;
+    const full = document.fullscreenElement;
+    const parent = full && !(full instanceof HTMLMediaElement) ? full : document.documentElement;
+    if (!parent) return;
+    if (!noteHost) {
+      noteHost = document.createElement("div");
+      noteHost.setAttribute("data-forte-note", "");
+      noteHost.style.cssText =
+        "all: initial !important; position: fixed !important; z-index: 2147483647 !important; top: 16px !important; " +
+        "left: 0 !important; right: 0 !important; height: 0 !important; overflow: visible !important; " +
+        "display: block !important; pointer-events: none !important; text-align: center !important;";
+      const root = noteHost.attachShadow({ mode: "closed" });
+      const style = document.createElement("style");
+      style.textContent =
+        ".n { display: inline-block; padding: 8px 16px; border-radius: 10px; background: rgba(29, 23, 20, .9); color: #fff; " +
+        "font: 650 16px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums; " +
+        "box-shadow: 0 2px 10px rgba(0, 0, 0, .35); opacity: 0; transition: opacity .15s ease; } .n.on { opacity: 1; }";
+      noteBox = document.createElement("div");
+      noteBox.className = "n";
+      noteBox.setAttribute("role", "status");
+      root.append(style, noteBox);
+    }
+    if (noteHost.parentNode !== parent) parent.append(noteHost);
+    noteBox.textContent = text;
+    // On the next frame, so a note that was just added fades in.
+    requestAnimationFrame(() => noteBox.classList.add("on"));
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => {
+      noteBox.classList.remove("on");
+      noteTimer = setTimeout(() => noteHost.remove(), 250);
+    }, 1400);
   }
 
   // ------------------------------------------------------------ audio graph
@@ -529,13 +758,21 @@
   function summary() {
     const counts = {};
     const items = [];
+    let unlockable = 0;
+    let refused = 0;
     for (const el of media) {
       const st = state.get(el);
       counts[st.status] = (counts[st.status] || 0) + 1;
+      if (canUnlock(st)) unlockable++;
+      if (st.why === "refused") refused++;
       if (items.length < 25) {
         items.push({ id: el.id || "", tag: el.tagName.toLowerCase(), status: st.status, why: st.why });
       }
     }
+    // Not statuses: how many of the skipped players "Try to unlock" can still be
+    // tried on, and how many have been asked for and refused by their site.
+    if (unlockable) counts.unlockable = unlockable;
+    if (refused) counts.refused = refused;
     return {
       media: media.size, counts, items, off, site,
       gain: audio ? audio.gain : 1,
@@ -605,7 +842,13 @@
     switch (msg.type) {
       case "forte:apply":
         setAudio(msg.audio);
+        if (msg.note) showNote(msg.note);
         return undefined;
+      case "forte:unlock": {
+        // Sent to every frame: only a frame that has something to try answers.
+        const n = unlockAll();
+        return n ? Promise.resolve(n) : undefined;
+      }
       case "forte:levels": {
         const l = levels();
         return l ? Promise.resolve(l) : undefined;

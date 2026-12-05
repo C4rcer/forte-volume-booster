@@ -7,7 +7,7 @@ let settings = null;
 let toastTimer = null;
 
 function toast() {
-  const t = $("toast");
+  const t = $("saved");
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, 1200);
@@ -18,14 +18,65 @@ async function save(patch) {
   toast();
 }
 
-const CHECKS = ["enabled", "limiter", "showBadge"];
+const CHECKS = ["enabled", "limiter", "showBadge", "toast"];
 
 function fill() {
   for (const k of CHECKS) $(k).checked = !!settings[k];
   $("remember").value = settings.remember;
   $("defaultGain").value = Math.round(settings.defaultGain * 100);
   $("defaultPreset").value = settings.defaultPreset;
+  renderPresets();
   $("blockedSites").value = settings.blockedSites.join("\n");
+}
+
+function line(box, cells) {
+  const row = document.createElement("div");
+  row.className = "site";
+  row.append(...cells);
+  box.append(row);
+}
+
+function cell(cls, text) {
+  const s = document.createElement("span");
+  s.className = cls;
+  s.textContent = text;
+  return s;
+}
+
+// The equalizer presets the user saved in the popup.
+function renderPresets() {
+  const box = $("myPresets");
+  box.replaceChildren();
+  if (!settings.myPresets.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "None yet. Move the equalizer sliders in the popup, press Save next to the preset list and give them a name.";
+    box.append(p);
+    return;
+  }
+  settings.myPresets.forEach((preset, i) => {
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "link-btn";
+    del.textContent = "Delete";
+    del.addEventListener("click", () => save({ myPresets: settings.myPresets.filter((_, k) => k !== i) }).then(renderPresets));
+    const shape = preset.gains.map((g) => (g > 0 ? "+" : "") + g).join("  ");
+    line(box, [cell("name", preset.name), cell("eqname gains", shape), del]);
+  });
+}
+
+// The three shortcuts with the keys they have right now. Firefox for Android
+// has no commands API: the card stays hidden there.
+async function renderShortcuts() {
+  if (!browser.commands) return;
+  const all = await browser.commands.getAll().catch(() => []);
+  const box = $("shortcuts");
+  box.replaceChildren();
+  for (const c of all) {
+    if (!c.description) continue;
+    line(box, [cell("name", c.description), cell("vol key", c.shortcut || "no key")]);
+  }
+  $("shortcutsCard").hidden = !box.children.length;
 }
 
 function eqName(a) {
@@ -82,6 +133,9 @@ async function init() {
   settings = await getSettings();
   fill();
   renderSites();
+  renderShortcuts();
+  // A key changed in Firefox's own dialog shows when you come back to this page.
+  window.addEventListener("focus", renderShortcuts);
 
   for (const k of CHECKS) $(k).addEventListener("change", (e) => save({ [k]: e.target.checked }));
   $("remember").addEventListener("change", (e) => save({ remember: e.target.value }));

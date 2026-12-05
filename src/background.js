@@ -1,5 +1,6 @@
 import {
-  cleanAudio, getSettings, legacyQuietHosts, mergeSettings, offReason, rememberedFrom, siteKey,
+  RESTRICTED_HOSTS, cleanAudio, clampGain, formatGain, getSettings, legacyQuietHosts, mergeSettings, offReason,
+  rememberedFrom, siteKey, stepGain,
 } from "./shared/settings.js";
 
 // Serialise every read-modify-write of storage so concurrent writers never
@@ -123,15 +124,52 @@ async function broadcast(tabId, msg) {
   }
 }
 
-async function setAudioForTab(tabId, url, audio) {
+// extra.back: the volume the "back to 100%" shortcut returns to when pressed
+// again. extra.note: say the new volume on the page (a shortcut was used).
+async function setAudioForTab(tabId, url, audio, extra = {}) {
   const settings = await getSettings();
   const site = siteKey(url);
   const a = cleanAudio(audio);
-  await browser.storage.session.set({ [tabKey(tabId)]: { site, audio: a } });
+  const entry = { site, audio: a };
+  if (extra.back) entry.back = extra.back;
+  await browser.storage.session.set({ [tabKey(tabId)]: entry });
   await persistAudio(site, a, settings);
-  await broadcast(tabId, { type: "forte:apply", audio: a });
+  await broadcast(tabId, { type: "forte:apply", audio: a, note: extra.note ? "Forte " + formatGain(a.gain) : "" });
   return a;
 }
+
+// ------------------------------------------------------------ keyboard shortcuts
+
+// Louder, quieter and back to 100% for the tab in front, like the popup's own
+// buttons. The commands API does not exist on Firefox for Android.
+async function onCommand(name, fromTab) {
+  let tab = fromTab && fromTab.id != null ? fromTab : null;
+  if (!tab) [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  if (!tab || tab.id == null || !tab.url) return;
+  const site = siteKey(tab.url);
+  let host = "";
+  try { host = new URL(tab.url).hostname; } catch { /* not a web page */ }
+  if (!site || RESTRICTED_HOSTS.has(host)) return;
+  const settings = await getSettings();
+  if (offReason(settings, site)) return;
+  const cur = await audioForTab(tab.id, site, settings);
+  const key = tabKey(tab.id);
+  const kept = (await browser.storage.session.get(key))[key];
+  let gain = cur.gain;
+  let back = 0;
+  if (name === "volume-up") gain = stepGain(cur.gain, 1);
+  else if (name === "volume-down") gain = stepGain(cur.gain, -1);
+  else if (name === "volume-reset") {
+    if (Math.abs(cur.gain - 1) > 0.001) {
+      back = cur.gain;
+      gain = 1;
+    } else if (kept && kept.site === site && kept.back) {
+      gain = clampGain(kept.back);
+    }
+  } else return;
+  await setAudioForTab(tab.id, tab.url, { ...cur, gain }, { back, note: true });
+}
+if (browser.commands) browser.commands.onCommand.addListener((name, tab) => { onCommand(name, tab).catch(() => {}); });
 
 browser.runtime.onMessage.addListener((msg, sender) => {
   const tab = sender.tab;

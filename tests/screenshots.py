@@ -48,7 +48,13 @@ await browser.storage.local.set({
     "music.example.net": {gain: 1.2, preset: "loudness", bands: [5, 4, 2, 0, -1, -1, 0, 2, 4, 5], compressor: false, mono: false, balance: 0},
     "meet.example.com": {gain: 4, preset: "flat", bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], compressor: false, mono: true, balance: 0},
   },
-  settings: {blockedSites: ["radio.example.com"]},
+  settings: {
+    blockedSites: ["radio.example.com"],
+    myPresets: [
+      {name: "Late-night films", gains: [-4, -3, -1, 0, 2, 3, 4, 3, 1, -1]},
+      {name: "Old radio plays", gains: [-8, -6, -3, 0, 3, 5, 5, 3, -2, -6]},
+    ],
+  },
   usage: {days: 3, last: "2026-11-01"},
 });
 return true;
@@ -178,7 +184,7 @@ def main():
         d.text((x, 150), "10-band equalizer", font=font("segoeuib.ttf", 46), fill=(246, 237, 230))
         lines = [
             ("Presets", "Voice, bass and treble boost, loudness, laptop speakers, music styles"),
-            ("Your own curve", "Drag any band, +/-12 dB"),
+            ("Your own curve", "Drag any band, +/-12 dB, and save it under a name"),
             ("Night mode", "Quiet dialogue up, sudden explosions down"),
             ("Mono and balance", "For one earbud or uneven speakers"),
             ("Per site", "Every site keeps its own volume and EQ"),
@@ -209,7 +215,7 @@ def main():
             el.screenshot(str(path))
             return Image.open(path).convert("RGB")
 
-        left = [section("remember", "general"), section("clash-youtube.com", "clash")]
+        left = [section("remember", "general"), section("myPresets", "presets"), section("shortcuts", "keys")]
         right = [section("sites", "sites"), section("aloneText", "alone")]
         bg = driver.execute_script("return getComputedStyle(document.body).backgroundColor")
         rgb = tuple(int(x) for x in bg[bg.index("(") + 1:bg.index(")")].split(",")[:3])

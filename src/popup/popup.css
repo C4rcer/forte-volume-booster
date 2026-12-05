@@ -10,6 +10,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
 body { width: 340px; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 @media (max-width: 500px) { body { width: auto; } }
@@ -54,6 +55,14 @@ main { padding: 12px; }
 .eq { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
 .eq-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .eq-title { font-weight: 700; }
+.eq-pick { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.preset-form { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.preset-form input {
+  flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border);
+  border-radius: 8px; padding: 4px 8px;
+}
+.primary.small { padding: 5px 11px; }
+.preset-msg { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 select {
   font: inherit; color: var(--fg); background: var(--chip); border: 1px solid var(--border);
   border-radius: 8px; padding: 4px 6px; max-width: 190px;
@@ -75,6 +84,11 @@ select {
 .status .warn { color: var(--warn); }
 .status span { display: block; }
 .status span + span { margin-top: 4px; }
+.status .inline-btn {
+  display: inline; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 650;
+  text-decoration: underline; cursor: pointer;
+}
+.status .inline-btn:disabled { opacity: .5; cursor: default; }
 
 .primary {
   padding: 7px 12px; border-radius: 8px; border: 0; background: var(--accent); color: var(--accent-fg);

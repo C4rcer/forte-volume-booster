@@ -25,6 +25,10 @@ Sessions:
   E  A real update from 0.1.3 (tests/fixtures/forte-0.1.3.zip), the last version
      that was off on YouTube and Twitch: sites where a boost would start by
      itself stay off, everything else carries on.
+  F  0.3.0: the keyboard shortcuts and their on-page note, equalizer presets of
+     your own, and "Try to unlock" for players whose sound comes from another
+     site (shared, refused, refused only to the player, a later source that is
+     not shared, and behind a redirect).
 """
 import json
 import os
@@ -41,7 +45,9 @@ os.environ.setdefault("SE_AVOID_STATS", "true")
 from selenium import webdriver  # noqa: E402
 from selenium.webdriver.common.action_chains import ActionChains  # noqa: E402
 from selenium.webdriver.common.by import By  # noqa: E402
+from selenium.webdriver.common.keys import Keys  # noqa: E402
 from selenium.webdriver.firefox.options import Options  # noqa: E402
+from selenium.webdriver.firefox.service import Service  # noqa: E402
 from selenium.webdriver.support.ui import Select  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,7 +63,7 @@ TEMPO_UUID = "6f1c2c1e-7e3a-4b8a-9d55-7e3a00c0ffee"
 P1, P2 = 8961, 8962
 EXT = f"moz-extension://{UUID}"
 HEADED = "--headed" in sys.argv
-ONLY = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")), "ABCDE")
+ONLY = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")), "ABCDEF")
 
 results = []
 
@@ -118,7 +124,9 @@ class Session:
         base.update(prefs or {})
         for k, v in base.items():
             opts.set_preference(k, v)
-        self.d = webdriver.Firefox(options=opts)
+        # --allow-system-access: session F looks into the browser window (the closed shadow root of Forte's
+        # on-page note, and Firefox's own shortcut handling).
+        self.d = webdriver.Firefox(options=opts, service=Service(service_args=["--allow-system-access"]))
         self.d.set_window_size(1200, 900)
         for path in addon_dirs:
             # Install the extracted zip by path: handing geckodriver the zip makes it
@@ -235,6 +243,20 @@ class Session:
         try:
             self.d.find_element(By.CSS_SELECTOR, css).click()
         finally:
+            self.d.switch_to.window(self.page)
+
+    def tempo(self, code):
+        """Run async code with the WebExtension API inside one of Tempo's pages (session C)."""
+        self.d.switch_to.window(self.ext_win)
+        here = self.d.current_url
+        try:
+            self.d.get(f"moz-extension://{TEMPO_UUID}/options/options.html")
+            time.sleep(0.5)
+            return self.d.execute_async_script(
+                "const done = arguments[arguments.length - 1];"
+                f"(async () => {{ {code} }})().then(done, (e) => done('ERR ' + e));")
+        finally:
+            self.d.get(here)
             self.d.switch_to.window(self.page)
 
     def quit(self):
@@ -724,6 +746,67 @@ def session_c(forte_dir, tempo_dir):
         check("after reload both apply again: Tempo 2x (remembered) and Forte routed",
               wait(lambda: abs(s.info("main")["rate"] - 2) < 0.001 and s.item_status("main") == "routed", 8),
               f"{s.info('main')['rate']} / {s.item('main')}")
+
+        # ---- Tempo's skip silence (0.1.7) listens to the player through a capture stream of its own.
+        # /pattern.wav: 2 s of sound, 3 s of exact silence, and so on.
+        s.tempo("const {settings = {}} = await browser.storage.local.get('settings'); settings.silenceSites = ['127.0.0.1'];"
+                "await browser.storage.local.set({settings}); await browser.storage.local.remove('sites'); return true;")
+        s.set_audio(gain=1)
+        s.load("pattern")
+
+        def from_start():
+            s.js("const v = window.el('pattern'); v.pause(); v.currentTime = 0;")
+            time.sleep(0.3)
+            s.play("pattern")
+
+        def watch(secs):
+            out = []
+            end = time.time() + secs
+            while time.time() < end:
+                i = s.info("pattern")
+                out.append((i["t"], i["rate"]))
+                time.sleep(0.03)
+            return out
+
+        def skipped(w):
+            quiet = [r for t, r in w if 2.9 <= t <= 4.6]
+            sound = [r for t, r in w if 0.4 <= t <= 1.8 or 5.5 <= t <= 6.5]
+            return len(quiet) >= 3 and all(abs(r - 3) < 0.01 for r in quiet) and len(sound) >= 10 and all(r < 1.01 for r in sound)
+
+        def spread(w):
+            return sorted({(round(t, 1), round(r, 4)) for t, r in w})[:60]
+
+        from_start()
+        check("Tempo listens to the player (it plays a hair off 1x)",
+              wait(lambda: abs(s.info("pattern")["rate"] - 1.0001) < 1e-6, 8), s.info("pattern")["rate"])
+        from_start()
+        w = watch(5.5)
+        check("with Forte idle, Tempo skips the silence: 3x in the pause, normal speed in the sound", skipped(w), spread(w))
+        check("Tempo's listening does not take the player", s.info("pattern")["captured"] is False and s.item_status("pattern") != "claimed",
+              (s.info("pattern"), s.item("pattern")))
+        s.set_audio(gain=2)
+        from_start()
+        check("Forte boosts the player Tempo is listening to", wait(lambda: s.item_status("pattern") == "routed", 8), s.item("pattern"))
+        from_start()
+        time.sleep(0.5)
+        r = s.ratio()
+        check("...at 2x", near(r, 2.0, 0.08), r)
+        from_start()
+        w = watch(5.5)
+        check("and Tempo still hears the silence through Forte's routing and skips it", skipped(w), spread(w))
+        from_start()
+        time.sleep(0.5)
+        r = s.ratio()
+        check("the boost holds through Tempo's speed changes", near(r, 2.0, 0.08) and s.item_status("pattern") == "routed", (r, s.item("pattern")))
+        s.load("pattern")
+        s.play("pattern")
+        check("after a reload both start together: Forte routes, Tempo listens",
+              wait(lambda: s.item_status("pattern") == "routed" and abs(s.info("pattern")["rate"] - 1.0001) < 1e-6, 10),
+              (s.item("pattern"), s.info("pattern")["rate"]))
+        from_start()
+        w = watch(5.5)
+        check("...and the silence is skipped again", skipped(w), spread(w))
+        s.set_audio(gain=1)
     finally:
         s.quit()
 
@@ -770,8 +853,6 @@ def session_d(forte_dir):
     finally:
         s.quit()
 
-
-# =============================================================== main
 
 # =============================================================== session E
 
@@ -839,6 +920,295 @@ def session_e(forte_dir):
     finally:
         s.quit()
         shutil.rmtree(old_dir, ignore_errors=True)
+
+
+# =============================================================== session F
+
+NOTE = """
+  const host = content.document.querySelector('[data-forte-note]');
+  const box = host && host.openOrClosedShadowRoot.querySelector('.n');
+  return box ? { text: box.textContent, on: box.classList.contains('on') } : null;"""
+
+
+def in_page(s, code):
+    """Run code in the page's own process with chrome rights: reads the closed shadow root of Forte's note."""
+    s.d.switch_to.window(s.page)
+    with s.d.context("chrome"):
+        s.d.execute_script("""
+          window.__forteTest = null;
+          const mm = gBrowser.selectedBrowser.messageManager;
+          mm.addMessageListener('forte-test', function once(m) {
+            mm.removeMessageListener('forte-test', once);
+            window.__forteTest = { value: m.data };
+          });
+          mm.loadFrameScript("data:," + encodeURIComponent(
+            "sendAsyncMessage('forte-test', (() => { try { " + arguments[0] + " } catch (e) { return 'ERR ' + e; } })());"), false);
+        """, code)
+        got = wait(lambda: s.d.execute_script("return window.__forteTest"), 4)
+    return got["value"] if isinstance(got, dict) else None
+
+
+# How a shortcut is pressed, most real first: keys sent to the page by WebDriver, key events put into the
+# browser window itself (where Firefox matches shortcuts), and last the command of the key Firefox registered.
+METHODS = ["keys sent to the page", "keys in the browser window", "the registered key's command"]
+SHORTCUT_KEYS = {"volume-up": (Keys.ARROW_UP, "ArrowUp", "ArrowUp", 38), "volume-down": (Keys.ARROW_DOWN, "ArrowDown", "ArrowDown", 40),
+                 "volume-reset": ("0", "0", "Digit0", 48)}
+worked = {}  # shortcut -> the method that worked for it
+
+
+def press(s, name, method):
+    s.d.switch_to.window(s.page)
+    wd_key, key, code, key_code = SHORTCUT_KEYS[name]
+    if method == METHODS[0]:
+        ActionChains(s.d).key_down(Keys.ALT).key_down(Keys.SHIFT).send_keys(wd_key).key_up(Keys.SHIFT).key_up(Keys.ALT).perform()
+        return True
+    with s.d.context("chrome"):
+        if method == METHODS[1]:
+            return s.d.execute_script("""
+              const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+              if (!tip.beginInputTransactionForTests(window)) return "no input transaction";
+              const K = window.KeyboardEvent;
+              const alt = new K("", { key: "Alt", code: "AltLeft", keyCode: K.DOM_VK_ALT });
+              const shift = new K("", { key: "Shift", code: "ShiftLeft", keyCode: K.DOM_VK_SHIFT });
+              const main = new K("", { key: arguments[0], code: arguments[1], keyCode: arguments[2] });
+              tip.keydown(alt); tip.keydown(shift); tip.keydown(main); tip.keyup(main); tip.keyup(shift); tip.keyup(alt);
+              return true;""", key, code, key_code)
+        return s.d.execute_script("""
+          const key = [...document.querySelectorAll("keyset[id^='ext-keyset-id-forte'] key")].find((k) => k.id.endsWith(arguments[0]));
+          if (!key) return [...document.querySelectorAll("keyset[id^='ext-keyset-id-'] key")].map((k) => k.id);
+          key.doCommand();
+          return true;""", name)
+
+
+def shortcut(s, name, gain_before):
+    """Use one of Forte's shortcuts on the page's window. gain_before None: nothing is expected to change."""
+    known = worked.get(name) or (min(worked.values(), key=METHODS.index) if worked else METHODS[0])
+    for method in METHODS[METHODS.index(known):]:
+        press(s, name, method)
+        if gain_before is None:
+            return method
+        if wait(lambda: s.gain() != gain_before, 1.5):
+            worked[name] = method
+            return method
+    return "nothing worked"
+
+
+def session_f(forte_dir):
+    s = Session([forte_dir])
+    s.gain = lambda: ((s.tab_summary() or {}).get("audio") or {}).get("gain")
+
+    def pop(code, *args):
+        s.d.switch_to.window(s.ext_win)
+        return s.d.execute_script(code, *args)
+
+    def shown(el_id):
+        """Whether the element is really on screen, not only whether its hidden flag is off."""
+        s.d.switch_to.window(s.ext_win)
+        return s.d.find_element(By.ID, el_id).is_displayed()
+
+    def stored(key):
+        return s.ext(f"return (await browser.storage.local.get('{key}')).{key} ?? null;")
+
+    try:
+        # ---- keyboard shortcuts
+        s.load("main")
+        s.play("main")
+        cmds = s.ext("return (await browser.commands.getAll()).map((c) => [c.name, c.shortcut]);")
+        check("three shortcuts are registered with their keys",
+              dict(map(tuple, cmds)) == {"volume-up": "Alt+Shift+Up", "volume-down": "Alt+Shift+Down", "volume-reset": "Alt+Shift+0"}, cmds)
+        how = shortcut(s, "volume-up", 1)
+        check("the louder shortcut raises the tab's volume by 10%", wait(lambda: s.gain() == 1.1, 5), (how, s.gain()))
+        note = wait(lambda: (lambda n: n if isinstance(n, dict) and n["text"] == "Forte 110%" and n["on"] else None)(in_page(s, NOTE)), 4)
+        check("and says the new volume on the page for a moment", bool(note), in_page(s, NOTE))
+        check("the player is boosted, like from the popup", wait(lambda: s.item_status("main") == "routed", 8), s.item("main"))
+        time.sleep(0.4)
+        r = s.ratio()
+        check("...at 1.1x", near(r, 1.1, 0.05), r)
+        shortcut(s, "volume-down", 1.1)
+        wait(lambda: s.gain() == 1, 5)
+        shortcut(s, "volume-down", 1)
+        check("the quieter shortcut steps down, below 100% too", wait(lambda: s.gain() == 0.9, 5), s.gain())
+        shortcut(s, "volume-reset", 0.9)
+        check("the third shortcut goes back to 100%", wait(lambda: s.gain() == 1, 5), s.gain())
+        shortcut(s, "volume-reset", 1)
+        check("pressed again, it returns to the volume before", wait(lambda: s.gain() == 0.9, 5), s.gain())
+        check("a volume set by shortcut is remembered for the site like any other",
+              wait(lambda: ((stored("sites") or {}).get("127.0.0.1") or {}).get("gain") == 0.9, 4), stored("sites"))
+        time.sleep(2.2)
+        gone = in_page(s, NOTE)
+        check("the note goes away by itself", gone is None or gone.get("on") is False, gone)
+        s.set_settings(toast=False)
+        time.sleep(0.6)
+        shortcut(s, "volume-up", 0.9)
+        wait(lambda: s.gain() == 1, 5)
+        time.sleep(0.4)
+        check("with the note switched off in the settings a shortcut still works, without it", s.gain() == 1 and in_page(s, NOTE) is None,
+              (s.gain(), in_page(s, NOTE)))
+        s.set_settings(toast=True, blockedSites=["127.0.0.1"])
+        time.sleep(0.6)
+        shortcut(s, "volume-up", None)
+        time.sleep(0.8)
+        check("on a site where Forte is switched off the shortcuts do nothing", s.gain() == 1, s.gain())
+        s.set_settings(blockedSites=[])
+        time.sleep(0.4)
+        check("all three shortcuts could be pressed in this run (how is listed here)", len(worked) == 3, worked)
+
+        s.d.switch_to.window(s.ext_win)
+        s.d.get(f"{EXT}/options/options.html")
+        rows = wait(lambda: (lambda r: r if len(r) == 3 else None)(pop(
+            "return [...document.querySelectorAll('#shortcuts .site')].map((r) => [r.querySelector('.name').textContent, r.querySelector('.key').textContent]);")), 4)
+        card = s.d.find_element(By.ID, "shortcutsCard").text
+        check("settings list the shortcuts with their keys, and say where to change them",
+              rows is not None and ["Louder, in 10% steps", "Alt+Shift+Up"] in rows and ["Quieter, in 10% steps", "Alt+Shift+Down"] in rows
+              and "Manage Extension Shortcuts" in card and s.d.find_element(By.ID, "toast").is_selected(), rows)
+
+        def note_setting():
+            return s.d.execute_async_script(
+                "const done = arguments[arguments.length - 1];"
+                "browser.storage.local.get('settings').then((r) => done((r.settings || {}).toast ?? null));")
+        box = s.d.find_element(By.ID, "toast")
+        box.click()
+        saved_on = wait(lambda: s.d.find_element(By.ID, "saved").is_displayed(), 3)
+        off_stored = wait(lambda: note_setting() is False, 3)
+        time.sleep(1.6)
+        kept = box.is_displayed()
+        saved_gone = not s.d.find_element(By.ID, "saved").is_displayed()
+        box.click()
+        on_again = wait(lambda: note_setting() is True, 3)
+        check("changing a setting there shows Saved for a moment and leaves the checkbox in place",
+              bool(saved_on) and bool(off_stored) and kept and saved_gone and bool(on_again),
+              (saved_on, off_stored, kept, saved_gone, on_again))
+        s.open_popup()
+        titles = pop("return [document.getElementById('btnUp').title, document.getElementById('btnDown').title];")
+        check("the popup's + and - name their shortcuts", titles == ["Louder (Alt+Shift+Up)", "Quieter (Alt+Shift+Down)"], titles)
+
+        # ---- equalizer presets of your own
+        s.set_audio(gain=1)
+        s.open_popup()
+        check("no Save while the equalizer is flat", pop("return document.getElementById('presetSave').hidden && document.getElementById('presetDelete').hidden;"))
+        check("the name form is not on screen before Save is pressed",
+              not shown("presetForm") and not shown("presetSave") and not shown("presetDelete"))
+        move = """
+          const [i, v] = arguments;
+          const el = document.querySelector(`#bands input[data-band="${i}"]`);
+          el.value = String(v);
+          el.dispatchEvent(new Event('input', { bubbles: true }));"""
+        for band, value in ((0, 4), (1, 2.5), (9, -3)):
+            pop(move, band, value)
+        curve = [4, 2.5, 0, 0, 0, 0, 0, 0, 0, -3]
+        check("moving the sliders offers to save them", wait(lambda: pop("return !document.getElementById('presetSave').hidden;"), 3))
+        s.d.find_element(By.ID, "presetSave").click()
+        check("pressing Save puts the name form on screen", shown("presetForm"))
+        s.d.find_element(By.ID, "presetName").send_keys("  My   headphones ")
+        s.d.find_element(By.CSS_SELECTOR, "#presetForm button[type=submit]").click()
+        saved = wait(lambda: (stored("settings") or {}).get("myPresets"), 4)
+        check("the curve is saved under its name, tidied", saved == [{"name": "My headphones", "gains": curve}], saved)
+        picked = "const o = document.getElementById('preset').selectedOptions[0]; return [o.value, o.textContent, o.parentNode.label || ''];"
+        check("and is chosen in the preset list, under 'My presets'", pop(picked) == ["my:0", "My headphones", "My presets"], pop(picked))
+        check("Delete is offered for it and Save no longer",
+              pop("return [document.getElementById('presetDelete').hidden, document.getElementById('presetSave').hidden];") == [False, True])
+        check("after saving, the name form is off the screen again", not shown("presetForm") and shown("presetDelete"))
+        Select(s.d.find_element(By.ID, "preset")).select_by_value("bass")
+        wait(lambda: s.tab_summary()["audio"]["preset"] == "bass", 4)
+        s.d.switch_to.window(s.ext_win)
+        Select(s.d.find_element(By.ID, "preset")).select_by_value("my:0")
+        got = wait(lambda: (lambda a: a if a["preset"] == "custom" and a["bands"] == curve else None)(s.tab_summary()["audio"]), 4)
+        check("picking it later puts its curve on the tab", bool(got), s.tab_summary()["audio"])
+        s.open_popup()
+        check("a reopened popup shows it by name", pop(picked)[:2] == ["my:0", "My headphones"], pop(picked))
+        pop(move, 2, 6)
+        wait(lambda: pop("return !document.getElementById('presetSave').hidden;"), 3)
+        s.d.find_element(By.ID, "presetSave").click()
+        s.d.find_element(By.ID, "presetName").send_keys("my headphones")
+        s.d.find_element(By.CSS_SELECTOR, "#presetForm button[type=submit]").click()
+        curve2 = [4, 2.5, 6, 0, 0, 0, 0, 0, 0, -3]
+        saved = wait(lambda: (lambda p: p if p and p[0]["gains"] == curve2 else None)((stored("settings") or {}).get("myPresets")), 4)
+        check("saving under a name that is taken replaces that preset", saved == [{"name": "my headphones", "gains": curve2}], saved)
+        check("and the popup says so", "Saved over" in pop("return document.getElementById('presetMsg').textContent;"),
+              pop("return document.getElementById('presetMsg').textContent;"))
+        s.d.switch_to.window(s.ext_win)
+        s.d.get(f"{EXT}/options/options.html")
+        listed = wait(lambda: pop("return [...document.querySelectorAll('#myPresets .site .name')].map((n) => n.textContent);"), 4)
+        check("settings list the presets of your own", listed == ["my headphones"], listed)
+        s.open_popup()
+        s.d.find_element(By.ID, "presetDelete").click()
+        check("Delete removes the preset", wait(lambda: (stored("settings") or {}).get("myPresets") == [], 4), stored("settings"))
+        check("and leaves the sliders where they are, now called Custom",
+              pop(picked)[0] == "custom" and s.tab_summary()["audio"]["bands"] == curve2, (pop(picked), s.tab_summary()["audio"]["bands"]))
+        s.set_audio(gain=1)
+
+        # ---- "Try to unlock": players whose sound comes from another site
+        s.load("sharable,cross,flaky")
+        s.set_audio(gain=2)
+        s.play("sharable", "cross", "flaky")
+        check("players whose sound comes from another site are left alone",
+              wait(lambda: all(s.item_status(i) == "cors" for i in ("sharable", "cross", "flaky")), 8),
+              [s.item(i) for i in ("sharable", "cross", "flaky")])
+        s.js("const v = window.el('sharable'); v.currentTime = 7; v.playbackRate = 1.5;"
+             "window.el('flaky').currentTime = 5; for (const k of Object.keys(window.seen)) window.seen[k].length = 0;")
+        time.sleep(0.6)
+        s.open_popup()
+        txt = wait(lambda: "Try to unlock" in s.popup_text("status") and s.popup_text("status"), 4)
+        check("the popup offers to try unlocking them", bool(txt) and "3 players play at normal volume" in txt, s.popup_text("status"))
+        s.popup_click("#btnUnlock")
+        check("a player whose site shares its sound is unlocked and boosted", wait(lambda: s.item_status("sharable") == "routed", 15), s.item("sharable"))
+        a = s.info("sharable")
+        check("it loaded again asking for the sound, at the same place and speed, and plays on",
+              a["cross"] == "anonymous" and not a["paused"] and a["t"] >= 7 and abs(a["rate"] - 1.5) < 1e-6
+              and "emptied" in s.js("return window.seen.sharable"), (a, s.js("return window.seen.sharable")))
+        time.sleep(0.5)
+        r = s.ratio()
+        check("...at 2x through Forte", near(r, 2.0, 0.08), r)
+        check("a player whose site refuses is told so", wait(lambda: (s.item("cross") or {}).get("why") == "refused", 12), s.item("cross"))
+        c0 = s.info("cross")
+        time.sleep(0.8)
+        c1 = s.info("cross")
+        check("and was never touched: no reload, no crossorigin, still playing",
+              s.js("return window.seen.cross") == [] and c1["cross"] is None and not c1["paused"] and c1["t"] != c0["t"] and c1["error"] is None,
+              (c1, s.js("return window.seen.cross")))
+        check("a site that agrees when asked but refuses the player's own request: the player is put back",
+              wait(lambda: (s.item("flaky") or {}).get("why") == "refused", 30), s.item("flaky"))
+        f0 = s.info("flaky")
+        time.sleep(0.8)
+        f1 = s.info("flaky")
+        seen = s.js("return window.seen.flaky")
+        check("...playing on from where it was, without crossorigin",
+              f1["cross"] is None and not f1["paused"] and f1["error"] is None and f1["t"] != f0["t"] and f1["t"] >= 5, f1)
+        check("...and the page never saw the failed attempt as an error", "error" not in seen and "onerror" not in seen and "emptied" in seen, seen)
+        s.open_popup()
+        txt = wait(lambda: "Forte asked" in s.popup_text("status") and s.popup_text("status"), 4)
+        check("the popup says what came of it, and offers nothing more for the refused players",
+              bool(txt) and "Try to unlock" not in txt and "2 players play at normal volume: Forte asked" in txt, s.popup_text("status"))
+
+        # the unlocked player moves on to a file its site does not share
+        s.js("window.seen.sharable.length = 0; const v = window.el('sharable');"
+             "v.src = window.X + window.tone(440, 0.1, '&s=later'); v.play().catch(() => {});")
+        check("when an unlocked player moves on to a file that is not shared, Forte steps back and it still plays",
+              wait(lambda: (lambda i: i["cross"] is None and not i["paused"] and i["ready"] >= 3)(s.info("sharable")), 15), s.info("sharable"))
+        l0 = s.info("sharable")
+        time.sleep(0.8)
+        l1 = s.info("sharable")
+        seen = s.js("return window.seen.sharable")
+        check("...without the page seeing an error", l1["t"] != l0["t"] and l1["error"] is None and "error" not in seen and "onerror" not in seen, (l1, seen))
+        check("and Forte reports that it can no longer process that player", wait(lambda: s.item_status("sharable") == "lost", 8), s.item("sharable"))
+
+        # a same-origin address that redirects to shared media on another site
+        s.load("redirok")
+        s.set_audio(gain=2)
+        s.play("redirok")
+        check("a player behind a redirect to another site is skipped after listening (only silence)",
+              wait(lambda: s.item_status("redirok") == "cors", 14) and (s.item("redirok") or {}).get("why") == "probe", s.item("redirok"))
+        s.open_popup()
+        wait(lambda: "Try to unlock" in s.popup_text("status"), 4)
+        s.popup_click("#btnUnlock")
+        check("unlocking works for it too when the site behind the redirect shares the sound",
+              wait(lambda: s.item_status("redirok") == "routed", 20), s.item("redirok"))
+        time.sleep(0.5)
+        r = s.ratio()
+        check("...boosted at 2x", near(r, 2.0, 0.08), r)
+        s.set_audio(gain=1)
+    finally:
+        s.quit()
 
 
 def check_milestone_card(api):
@@ -945,6 +1315,8 @@ def main():
             session_d(forte_dir)
         if "E" in ONLY:
             session_e(forte_dir)
+        if "F" in ONLY:
+            session_f(forte_dir)
     finally:
         failed = [n for n, ok in results if not ok]
         print(f"\n{len(results) - len(failed)}/{len(results)} passed")
