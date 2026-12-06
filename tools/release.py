@@ -335,8 +335,9 @@ def say(line):
 
 def _plain(text):
     """Words only. AMO answers with the description rendered: **Heading** comes back as
-    <strong>Heading</strong> and addresses as links, so tags and stars are left out."""
-    text = html.unescape(re.sub(r"<[^>]+>", "", text or "")).replace("**", "")
+    <strong>Heading</strong>, `code` as <code>code</code> and addresses as links, so tags,
+    stars and backticks are left out."""
+    text = html.unescape(re.sub(r"<[^>]+>", "", text or "")).replace("**", "").replace("`", "")
     return " ".join(text.split())
 
 
